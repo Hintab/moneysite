@@ -200,6 +200,7 @@ public static class DbSeed
         AddColumn(db, "Transactions", "PlaidTransactionId", "TEXT");
         AddColumn(db, "Transactions", "PlaidCategory", "TEXT");
         AddColumn(db, "Transactions", "CategoryManual", "INTEGER NOT NULL DEFAULT 0");
+        AddColumn(db, "Transactions", "ImportedFrom", "TEXT");
         AddColumn(db, "PlaidItems", "LastSyncedAt", "TEXT");
         AddColumn(db, "PlaidItems", "LastError", "TEXT");
 

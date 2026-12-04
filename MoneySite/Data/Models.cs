@@ -54,6 +54,7 @@ public class Transaction
     public string? MerchantRaw { get; set; }             // Plaid merchant_name, or a cleaned-up description
     public string? Merchant { get; set; }                // company this is grouped under (MerchantRaw after combines/renames)
     public int? TransferPeerId { get; set; }             // the other half of a transfer between two linked accounts (e.g. card payment)
+    public string? ImportedFrom { get; set; }            // the statement it came from (PDF import only), e.g. "Fifth Third statement 2026-04-03"
 }
 
 /// Per-company settings, keyed by the merchant name shown in the app.

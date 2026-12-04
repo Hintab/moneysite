@@ -95,6 +95,15 @@ public class ReportService
             .ToList();
     }
 
+    /// One account's balance at the end of <paramref name="day"/>, worked out the same way as
+    /// the net-worth history (anchored on synced balances, walked through the transactions).
+    public async Task<decimal> BalanceOnAsync(int accountId, DateTime day)
+    {
+        await using var db = await _dbf.CreateDbContextAsync();
+        var (_, ledgers) = await LoadLedgersAsync(db);
+        return ledgers.TryGetValue(accountId, out var l) ? l.ValueAt(day.Date) : 0;
+    }
+
     /// Each account's balance today, how it changed over the last <paramref name="days"/> days,
     /// what came in and went out in that time, and a daily trend line. Change is null when the
     /// account's history doesn't reach back that far (e.g. a retirement account that's only

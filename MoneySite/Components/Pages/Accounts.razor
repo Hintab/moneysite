@@ -9,6 +9,7 @@
 @inject IJSRuntime JS
 @inject BackupService Backups
 @inject NavigationManager Nav
+@inject StatementImportService Imports
 
 @* Connected banks and their accounts in one place: connect, sync, label, disconnect. *@
 
@@ -162,6 +163,114 @@ else if (PlaidSvc.EnvironmentName == "sandbox")
     </section>
 }
 
+@* ---------- Statement import (history older than Plaid provides) ---------- *@
+<section class="panel">
+    <h2>Import statements <span class="info" title="Adds transactions from Fifth Third statement PDFs, e.g. history from before your bank was connected. Transactions the app already has (same amount within a few days) are skipped, and each statement is checked against its own totals before anything is added.">i</span></h2>
+    <p class="muted small">Fifth Third checking and savings statements (PDF). You'll see what will be added before anything changes.</p>
+    <label class="btn secondary file-btn">
+        Choose statement PDFs…
+        <InputFile OnChange="PickStatements" accept=".pdf" multiple disabled="@_busy" />
+    </label>
+
+    @foreach (var p in _pending)
+    {
+        var s = p.Statement;
+        var newRows = p.Rows.Count(r => !r.AlreadyInApp);
+        <div class="stmt">
+            <div class="stmt-head">
+                <div>
+                    <b>@(s.Problem is null || s.PeriodEnd != default ? $"{s.PeriodStart:MMM d} – {s.PeriodEnd:MMM d, yyyy}" : s.FileName)</b>
+                    <div class="muted small">@s.FileName@(s.AccountType is null ? "" : $" · {s.AccountType}")@(s.AccountLast4 is null ? "" : $" ••{s.AccountLast4}")</div>
+                </div>
+                @if (s.Problem is null)
+                {
+                    <select value="@(p.AccountId?.ToString() ?? "")" @onchange="e => PickAccount(p, e.Value?.ToString())" aria-label="Account to add these to">
+                        <option value="">Add to which account?</option>
+                        @foreach (var a in _accounts.OrderBy(a => a.Account.Name))
+                        {
+                            <option value="@a.Account.Id">@a.Account.Name</option>
+                        }
+                    </select>
+                }
+            </div>
+            @if (s.Problem is not null)
+            {
+                <p class="error small">Can't import this one: @s.Problem Nothing from it will be added.</p>
+            }
+            else
+            {
+                <p class="small"><span class="pos">✓</span> Read @s.Lines.Count transactions; they add up to the statement's ending balance of @Money.Cents(s.EndingBalance).
+                    @if (p.AccountId is not null)
+                    {
+                        <span><b>@newRows new</b>@(p.Rows.Count > newRows ? $", {p.Rows.Count - newRows} already in the app (skipped)" : "").</span>
+                    }
+                </p>
+                @if (p.AccountId is not null)
+                {
+                    <details>
+                        <summary>Show transactions</summary>
+                        <table class="table">
+                            <tbody>
+                            @foreach (var r in p.Rows)
+                            {
+                                <tr class="@(r.AlreadyInApp ? "dim" : "")">
+                                    <td class="nowrap muted small">@r.Date.ToString("MMM d")</td>
+                                    <td>@r.Description<div class="muted small">@(r.AlreadyInApp ? "Already in the app: skipped" : "New")</div></td>
+                                    <td class="num nowrap @(r.Amount < 0 ? "neg" : "pos")">@Money.Cents(r.Amount)</td>
+                                </tr>
+                            }
+                            </tbody>
+                        </table>
+                    </details>
+                }
+            }
+        </div>
+    }
+    @if (_pending.Count > 0)
+    {
+        var ready = _pending.Where(p => p.Statement.Problem is null && p.AccountId is not null).ToList();
+        var total = ready.Sum(p => p.Rows.Count(r => !r.AlreadyInApp));
+        <div class="row" style="margin:.6rem 0 0">
+            <button class="btn" @onclick="ImportStatements" disabled="@(_busy || total == 0)">Import @total transaction@(total == 1 ? "" : "s")</button>
+            <button class="btn secondary" @onclick="() => _pending.Clear()" disabled="@_busy">Cancel</button>
+        </div>
+    }
+
+    @foreach (var r in _importResults)
+    {
+        <p class="small @(r.Ok ? "" : "error")">@r.Text</p>
+    }
+
+    @if (_imports.Count > 0)
+    {
+        <details>
+            <summary>Imported statements (@_imports.Count)</summary>
+            <table class="table">
+                <tbody>
+                @foreach (var i in _imports)
+                {
+                    <tr>
+                        <td>@i.Label<div class="muted small">@i.AccountName · @i.Count transaction@(i.Count == 1 ? "" : "s"), @i.First.ToString("MMM d") – @i.Last.ToString("MMM d, yyyy")</div></td>
+                        <td class="num nowrap">
+                            @if (_confirmUndo == i)
+                            {
+                                <span class="small">Remove these @i.Count?</span>
+                                <button class="btn danger" @onclick="() => UndoImport(i)" disabled="@_busy">Remove</button>
+                                <button class="btn secondary" @onclick="() => _confirmUndo = null">Cancel</button>
+                            }
+                            else
+                            {
+                                <button class="btn secondary" @onclick="() => _confirmUndo = i" disabled="@_busy">Undo</button>
+                            }
+                        </td>
+                    </tr>
+                }
+                </tbody>
+            </table>
+        </details>
+    }
+</section>
+
 @* ---------- Backup & restore (moving to another machine) ---------- *@
 <section class="panel">
     <h2>Backup &amp; restore <span class="info" title="A backup holds everything: banks (including their Plaid connections), transactions, categories, labels and balance history. Anyone with the file can see all of it, so keep it private.">i</span></h2>
@@ -246,6 +355,7 @@ else if (PlaidSvc.EnvironmentName == "sandbox")
                 .ToListAsync();
         }
         _accounts = await Reports.AccountBalancesAsync();
+        _imports = await Imports.ListAsync();
         _histories = await Window.HistoriesAsync();
         _latestStart = _histories.Count > 0 ? _histories.Max(h => h.First) : DateTime.Today;
         _aligned = await Window.IsAlignedAsync();
@@ -476,6 +586,108 @@ else if (PlaidSvc.EnvironmentName == "sandbox")
         _aligned = e.Value is true;
         await Window.SetAlignedAsync(_aligned);
         SetStatus(_aligned ? $"Reports now start on {_latestStart:MMM d, yyyy}." : "Reports now use all history.");
+    }
+
+    // ---------- Statement import ----------
+
+    private const long MaxStatementBytes = 20L * 1024 * 1024;
+    private class PendingStatement
+    {
+        public required ParsedStatement Statement { get; init; }
+        public int? AccountId { get; set; }
+        public List<ImportRow> Rows { get; set; } = new();
+    }
+    private record ImportResult(string Text, bool Ok);
+
+    private List<PendingStatement> _pending = new();
+    private List<ImportResult> _importResults = new();
+    private List<ImportedStatement> _imports = new();
+    private ImportedStatement? _confirmUndo;
+
+    private async Task PickStatements(InputFileChangeEventArgs e)
+    {
+        _busy = true;
+        _importResults.Clear();
+        SetStatus("");
+        foreach (var file in e.GetMultipleFiles(24))
+        {
+            ParsedStatement parsed;
+            using (var copy = new MemoryStream())
+            {
+                try
+                {
+                    await using (var upload = file.OpenReadStream(MaxStatementBytes))
+                        await upload.CopyToAsync(copy);
+                    copy.Position = 0;
+                    parsed = FifthThirdStatement.Parse(copy, file.Name);
+                }
+                catch (IOException)
+                {
+                    parsed = new ParsedStatement(file.Name, null, null, default, default, 0, 0, new(), "The file is too large for a statement.");
+                }
+            }
+            // The same statement picked twice only shows once.
+            if (_pending.Any(p => p.Statement.FileName == parsed.FileName)) continue;
+            var p = new PendingStatement { Statement = parsed };
+            // Pick the account whose name ends with the statement's last four digits, if exactly one does.
+            var matches = parsed.AccountLast4 is null ? new() : _accounts.Where(a => a.Account.Name.EndsWith(parsed.AccountLast4)).ToList();
+            if (parsed.Problem is null && matches.Count == 1) p.AccountId = matches[0].Account.Id;
+            if (p.AccountId is int id) p.Rows = await Imports.PreviewAsync(parsed, id);
+            _pending.Add(p);
+        }
+        _pending = _pending.OrderBy(p => p.Statement.PeriodEnd).ToList();
+        _busy = false;
+    }
+
+    private async Task PickAccount(PendingStatement p, string? value)
+    {
+        p.AccountId = int.TryParse(value, out var id) ? id : null;
+        p.Rows = p.AccountId is int a ? await Imports.PreviewAsync(p.Statement, a) : new();
+    }
+
+    private async Task ImportStatements()
+    {
+        _busy = true;
+        _importResults.Clear();
+        SetStatus("Importing…");
+        StateHasChanged();
+        var windowStart = await Window.StartAsync();
+        var hidden = false;
+        var ready = _pending.Where(p => p.Statement.Problem is null && p.AccountId is not null).OrderBy(p => p.Statement.PeriodEnd).ToList();
+        var addedBy = new Dictionary<PendingStatement, int>();
+        foreach (var p in ready)
+            addedBy[p] = await Imports.ImportAsync(p.Statement, p.AccountId!.Value);
+        // Balances are only checked once everything is in: an older statement's balance is worked
+        // out back from today, through the newer statements' transactions.
+        foreach (var p in ready)
+        {
+            var s = p.Statement;
+            var added = addedBy[p];
+            var app = await Reports.BalanceOnAsync(p.AccountId!.Value, s.PeriodEnd);
+            var diff = app - s.EndingBalance;
+            var check = diff == 0
+                ? $"The app's balance on {s.PeriodEnd:MMM d} matches the statement ({Money.Cents(s.EndingBalance)})."
+                : $"The app's balance on {s.PeriodEnd:MMM d} is {Money.Cents(app)}, the statement says {Money.Cents(s.EndingBalance)}: transactions between this statement and the app's other history are probably missing. Import the statements in between to fill the gap.";
+            _importResults.Add(new($"{s.PeriodStart:MMM d} – {s.PeriodEnd:MMM d, yyyy}: added {added} transaction{(added == 1 ? "" : "s")}. {check}", diff == 0));
+            if (windowStart is DateTime ws && s.PeriodStart < ws) hidden = true;
+        }
+        if (hidden)
+            _importResults.Add(new($"Transactions before {windowStart:MMM d, yyyy} stay hidden in reports while the history window below is on.", true));
+        _pending.Clear();
+        _busy = false;
+        SetStatus("");
+        await Load();
+    }
+
+    private async Task UndoImport(ImportedStatement i)
+    {
+        _confirmUndo = null;
+        _busy = true;
+        var removed = await Imports.UndoAsync(i.Label, i.AccountId);
+        _busy = false;
+        _importResults.Clear();
+        SetStatus($"Removed {removed} transaction{(removed == 1 ? "" : "s")} from {i.Label}.");
+        await Load();
     }
 
     // ---------- Backup & restore ----------

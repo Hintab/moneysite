@@ -22,6 +22,7 @@ builder.Services.AddSingleton<DataWindow>();
 builder.Services.AddSingleton<Categorizer>();
 builder.Services.AddSingleton<ReportService>();
 builder.Services.AddSingleton<MerchantService>();
+builder.Services.AddSingleton<StatementImportService>();
 builder.Services.AddHttpClient<PlaidService>(c => c.Timeout = TimeSpan.FromSeconds(60));
 builder.Services.AddHostedService<PlaidSyncWorker>();
 builder.Services.AddRazorComponents().AddInteractiveServerComponents();
