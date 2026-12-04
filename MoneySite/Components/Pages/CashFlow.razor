@@ -21,10 +21,13 @@
             {
                 <button class="@(p.Key == _period ? "on" : "")" @onclick="() => Load(p.Key)">@p.Label</button>
             }
+            <button class="@(_period == "custom" ? "on" : "")" @onclick="StartCustom">Custom</button>
         </div>
-        <select class="@(_period.StartsWith("m:") ? "on" : "")" value="@(_period.StartsWith("m:") ? _period : "")"
+        <select class="@(_period.StartsWith("m:") || _period == "custom" ? "on" : "")" value="@(_period.StartsWith("m:") || _period == "custom" ? _period : "")"
                 @onchange="@(e => PickMonth(e.Value?.ToString()))" aria-label="Pick a month">
             <option value="">By month…</option>
+            @* Also here, because the Custom button can be scrolled out of sight on a phone. *@
+            <option value="custom">Custom dates…</option>
             @foreach (var m in _monthOptions)
             {
                 <option value="@($"m:{m:yyyy-MM}")">@m.ToString("MMMM yyyy")</option>
@@ -32,6 +35,16 @@
         </select>
     </div>
 </div>
+@if (_period == "custom")
+{
+    <div class="custom-range">
+        <label>From <input class="input" type="date" value="@_customFrom.ToString("yyyy-MM-dd")" min="@_earliest.ToString("yyyy-MM-dd")"
+                           max="@DateTime.Today.ToString("yyyy-MM-dd")" @onchange="@(e => SetCustom(e.Value?.ToString(), null))" /></label>
+        <label>To <input class="input" type="date" value="@_customTo.ToString("yyyy-MM-dd")" min="@_earliest.ToString("yyyy-MM-dd")"
+                         max="@DateTime.Today.ToString("yyyy-MM-dd")" @onchange="@(e => SetCustom(null, e.Value?.ToString()))" /></label>
+        <span class="muted small">@((_customTo - _customFrom).Days + 1) days</span>
+    </div>
+}
 
 @if (_r is null)
 {
@@ -294,7 +307,7 @@
         ("this", "This month"), ("3m", "3 months"), ("6m", "6 months"), ("ytd", "This year"), ("12m", "12 months"), ("all", "All"),
     };
 
-    private string _period = "6m";
+    private string _period = "this";
     private string _prevLabel = "";
     private CashFlowReport? _r;
     private List<PieChart.Slice> _pie = new();
@@ -318,7 +331,36 @@
         await Load(_period);
     }
 
-    private Task PickMonth(string? value) => string.IsNullOrEmpty(value) ? Load("6m") : Load(value);
+    private Task PickMonth(string? value) =>
+        string.IsNullOrEmpty(value) ? Load("this") : value == "custom" ? StartCustom() : Load(value);
+
+    private static int? RollingMonths(string key) => key switch { "3m" => 3, "6m" => 6, "12m" => 12, _ => null };
+
+    // Custom range: starts on whatever is being viewed, then each date picker reloads the page.
+    private DateTime _customFrom, _customTo;
+    private DateTime _earliest => _monthOptions.Count > 0 ? _monthOptions[^1] : DateTime.Today;
+
+    private Task StartCustom()
+    {
+        if (_period != "custom" && _r is not null)
+        {
+            _customFrom = _r.From;
+            _customTo = _r.ToExclusive.AddDays(-1) < DateTime.Today ? _r.ToExclusive.AddDays(-1) : DateTime.Today;
+        }
+        return Load("custom");
+    }
+
+    private Task SetCustom(string? from, string? to)
+    {
+        if (DateTime.TryParse(from, out var f)) _customFrom = f.Date;
+        if (DateTime.TryParse(to, out var t)) _customTo = t.Date;
+        // Picking a From after To (or the reverse) moves the other end along.
+        if (_customTo < _customFrom)
+        {
+            if (from is not null) _customTo = _customFrom; else _customFrom = _customTo;
+        }
+        return Load("custom");
+    }
 
     private async Task Load(string key)
     {
@@ -331,23 +373,37 @@
             from = picked;
             end = picked.AddMonths(1);
         }
+        else if (key == "custom")
+        {
+            from = _customFrom;
+            end = _customTo.AddDays(1);
+        }
+        else if (RollingMonths(key) is int n)
+        {
+            // "3/6/12 months" go back that far from today (Dec 5 – Dec 4 for 12 months), so
+            // 12 months isn't the same as This year in December.
+            from = DateTime.Today.AddMonths(-n).AddDays(1);
+            end = DateTime.Today.AddDays(1);
+        }
         else switch (key)
         {
             case "this": from = thisMonth; break;
-            case "3m": from = thisMonth.AddMonths(-2); break;
             case "ytd": from = new DateTime(thisMonth.Year, 1, 1); break;
-            case "12m": from = thisMonth.AddMonths(-11); break;
             case "all":
                 var h = await Window.HistoriesAsync();
                 from = h.Count > 0 ? h.Min(x => x.First) : thisMonth;
                 break;
-            default: from = thisMonth.AddMonths(-5); break;
+            default: from = thisMonth; break;
         }
         _r = await Reports.CashFlowReportAsync(from, end);
         var months = _r.Current.Months;
         _prevLabel = key == "this" || key.StartsWith("m:")
             ? from.AddMonths(-1).ToString("MMMM")
-            : $"previous {months} months";
+            : RollingMonths(key) is int rolling
+                ? $"previous {rolling} months"
+                : key == "custom" && !(_r.From.Day == 1 && _r.ToExclusive.Day == 1)
+                    ? $"previous {(_r.ToExclusive - _r.From).Days} days"
+                    : $"previous {months} months";
 
         // Top 6 categories, the rest folded into "Other", plus what was kept when income covered spending.
         _pie = new();

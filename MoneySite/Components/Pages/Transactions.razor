@@ -25,12 +25,9 @@
             <option value="@c.Id">@c.Name</option>
         }
     </select>
-    <select value="@(Month ?? (HasRange ? "range" : ""))" @onchange="@(e => Apply(month: Val(e) == "range" ? null : Val(e)))" aria-label="Month">
+    <select value="@(Month ?? (HasRange ? "custom" : ""))" @onchange="@(e => PickDates(Val(e)))" aria-label="Dates">
         <option value="">All dates</option>
-        @if (HasRange && Month is null)
-        {
-            <option value="range">@RangeLabel</option>
-        }
+        <option value="custom">@(HasRange && Month is null ? RangeLabel : "Custom dates…")</option>
         @foreach (var m in _months)
         {
             <option value="@m.ToString("yyyy-MM")">@m.ToString("MMMM yyyy")</option>
@@ -56,7 +53,13 @@
 
 @if (HasRange)
 {
-    <p class="chip">Dates: <b>@RangeLabel</b> <button class="icon" title="Remove date filter" @onclick="@(() => Navigate(new() { ["from"] = null, ["to"] = null }))">✕</button></p>
+    <div class="custom-range">
+        <label>From <input class="input" type="date" value="@(Day(From)?.ToString("yyyy-MM-dd"))" max="@DateTime.Today.ToString("yyyy-MM-dd")"
+                           @onchange="@(e => SetDates(Val(e), null))" /></label>
+        <label>To <input class="input" type="date" value="@(Day(To)?.ToString("yyyy-MM-dd"))" max="@DateTime.Today.ToString("yyyy-MM-dd")"
+                         @onchange="@(e => SetDates(null, Val(e)))" /></label>
+        <button class="icon" title="Remove date filter" @onclick="@(() => Navigate(new() { ["from"] = null, ["to"] = null }))">✕</button>
+    </div>
 }
 @if (!string.IsNullOrEmpty(Merchant))
 {
@@ -335,6 +338,29 @@
         if (merchant is not null) p["merchant"] = merchant.Length == 0 ? null : merchant;
         if (dir is not null) p["dir"] = dir.Length == 0 ? null : dir;
         Navigate(p);
+    }
+
+    // "Custom dates…" starts from the month being viewed, or the last 30 days, and shows
+    // From/To pickers; a month or "All dates" replaces the range.
+    private void PickDates(string value)
+    {
+        if (value != "custom") { Apply(month: value); return; }
+        if (HasRange && Month is null) return;
+        var from = Day(Month + "-01") ?? DateTime.Today.AddDays(-29);
+        var to = Month is null ? DateTime.Today : from.AddMonths(1).AddDays(-1);
+        Navigate(new() { ["month"] = null, ["from"] = from.ToString("yyyy-MM-dd"), ["to"] = to.ToString("yyyy-MM-dd") });
+    }
+
+    private void SetDates(string? from, string? to)
+    {
+        var f = from is null ? Day(From) : Day(from);
+        var t = to is null ? Day(To) : Day(to);
+        // Picking a From after To (or the reverse) moves the other end along.
+        if (f is DateTime a && t is DateTime b && b < a)
+        {
+            if (from is not null) t = a; else f = b;
+        }
+        Navigate(new() { ["month"] = null, ["from"] = f?.ToString("yyyy-MM-dd"), ["to"] = t?.ToString("yyyy-MM-dd") });
     }
 
     private void Navigate(Dictionary<string, object?> changes)

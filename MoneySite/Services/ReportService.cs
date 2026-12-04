@@ -353,11 +353,25 @@ public class ReportService
         string CatName(int? id) => id is int i && cats.TryGetValue(i, out var c) ? c.Name : DbSeed.Uncategorized;
         string CatColor(int? id) => id is int i && cats.TryGetValue(i, out var c) ? c.Color : "#bdc3c7";
 
-        // Previous period of the same number of months, if it's inside the window.
+        // Previous period, if it's inside the window: whole months compare with the same number
+        // of months before; any other range (a custom one) with the same number of days before it.
         var firstMonth = new DateTime(from.Year, from.Month, 1);
-        var monthCount = Math.Max(1, (toExclusive.Year - firstMonth.Year) * 12 + toExclusive.Month - firstMonth.Month);
-        var prevFrom = firstMonth.AddMonths(-monthCount);
-        var hasPrev = windowStart is null || prevFrom >= new DateTime(windowStart.Value.Year, windowStart.Value.Month, 1);
+        var wholeMonths = from.Day == 1 && toExclusive.Day == 1;
+        DateTime prevFrom, prevTo;
+        if (wholeMonths)
+        {
+            var monthCount = Math.Max(1, (toExclusive.Year - firstMonth.Year) * 12 + toExclusive.Month - firstMonth.Month);
+            prevFrom = firstMonth.AddMonths(-monthCount);
+            prevTo = firstMonth;
+        }
+        else
+        {
+            prevTo = from;
+            prevFrom = from - (toExclusive - from);
+        }
+        var hasPrev = windowStart is null || (wholeMonths
+            ? prevFrom >= new DateTime(windowStart.Value.Year, windowStart.Value.Month, 1)
+            : prevFrom >= windowStart.Value);
         var loadFrom = await _window.ClampAsync(hasPrev ? prevFrom : from);
         // Recurring bills look at the last 6 months regardless of the period picked.
         var thisMonth = new DateTime(DateTime.Today.Year, DateTime.Today.Month, 1);
@@ -384,16 +398,17 @@ public class ReportService
             }
             return list;
         }
-        FlowSummary Summarize(List<MonthFlow> flows)
+        // Averages use only whole months: not one the range starts partway into, not this one.
+        FlowSummary Summarize(List<MonthFlow> flows, DateTime start)
         {
-            var complete = flows.Where(f => f.Month.AddMonths(1) <= DateTime.Today.AddDays(1)).ToList();
+            var complete = flows.Where(f => f.Month >= start && f.Month.AddMonths(1) <= DateTime.Today.AddDays(1)).ToList();
             var basis = complete.Count > 0 ? complete : flows;
             return new FlowSummary(flows.Sum(f => f.Income), flows.Sum(f => f.Spending),
                 basis.Count > 0 ? basis.Average(f => f.Income) : 0, basis.Count > 0 ? basis.Average(f => f.Spending) : 0,
                 flows.Count, basis.Count);
         }
         var months = Flows(from, toExclusive);
-        var previous = hasPrev ? Summarize(Flows(prevFrom, firstMonth)) : null;
+        var previous = hasPrev ? Summarize(Flows(prevFrom, prevTo), prevFrom) : null;
 
         // Income sources: money in that counts as income, grouped by payer.
         var incomeSources = period.Where(t => kinds.Income(t.Tx) > 0)
@@ -448,7 +463,7 @@ public class ReportService
                 pace = new MonthPace(cur.Spending, elapsed, daysIn, elapsed > 0 ? cur.Spending / elapsed * daysIn : 0, typical);
         }
 
-        return new CashFlowReport(from, toExclusive, Summarize(months), previous, months, incomeSources, byCategory,
+        return new CashFlowReport(from, toExclusive, Summarize(months, from), previous, months, incomeSources, byCategory,
             topMerchants, recurring, largestExpenses, pace);
     }
 
